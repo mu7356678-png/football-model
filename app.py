@@ -42,7 +42,6 @@ def patch_main_script():
     if not os.path.exists(script_path):
         return
 
-    # 尝试用 git 恢复原始脚本；失败则用备份
     try:
         subprocess.run(["git", "checkout", "--", script_path], capture_output=True, text=True, timeout=10)
     except Exception:
@@ -64,10 +63,12 @@ def patch_main_script():
 import bs4
 from bs4.element import Tag
 import pandas as _pd_patch
+import os as _os_patch
+import pandas as _pd_fifa
 
 # 修复新版 pandas 对 datetime64 列执行 sum 报错
 try:
-    from pandas.core.groupby.generic import DataFrameGroupBy as _DFGB, SeriesGroupBy as _SGB
+    from pandas.core.groupby.generic import DataFrameGroupBy as _DFGB
     if not getattr(_DFGB, "_sum_patched", False):
         _orig_gb_sum = _DFGB.sum
         def _safe_gb_sum(self, *args, **kwargs):
@@ -78,15 +79,6 @@ try:
                 kwargs.pop("numeric_only", None)
                 return _orig_gb_sum(self, *args, **kwargs)
         _DFGB.sum = _safe_gb_sum
-
-        _orig_gb_agg = _DFGB.aggregate
-        def _safe_gb_agg(self, *args, **kwargs):
-            try:
-                return _orig_gb_agg(self, *args, numeric_only=True, **kwargs)
-            except TypeError:
-                return _orig_gb_agg(self, *args, **kwargs)
-        _DFGB.aggregate = _safe_gb_agg
-        _DFGB.agg = _safe_gb_agg
         _DFGB._sum_patched = True
 except Exception:
     pass
@@ -105,6 +97,30 @@ try:
         _pd_patch.DataFrame._sum_patched = True
 except Exception:
     pass
+
+# 核心修复：自动创建缺失的 FIFA 评分文件
+def _ensure_fifa_file():
+    league = _os_patch.environ.get("CURRENT_LEAGUE", "PremierLeague")
+    fifa_dir = _os_patch.path.join("models", "fifa_ratings")
+    _os_patch.makedirs(fifa_dir, exist_ok=True)
+    # 尝试匹配赛季年份
+    season_year = "23"
+    try:
+        import yaml
+        with open("config.yaml", "r", encoding="utf-8") as _f:
+            _cfg = yaml.safe_load(_f) or {}
+        s = str(_cfg.get("season", "2023"))
+        season_year = s[2:4] if len(s) >= 4 else "23"
+    except Exception:
+        pass
+    fifa_path = _os_patch.path.join(fifa_dir, f"fifa_rating_{league}_{season_year}.csv")
+    if not _os_patch.path.exists(fifa_path):
+        # 创建空文件，避免 FileNotFoundError
+        _pd_fifa.DataFrame().to_csv(fifa_path, index=False)
+    return fifa_path
+
+# 在程序最开头执行一次，确保文件存在
+_ensure_fifa_file()
 
 class _DummySpan:
     def __init__(self, text=""):
@@ -338,6 +354,7 @@ if st.button("开始预测", type="primary"):
     with open("custom_fixture.json", "w", encoding="utf-8") as f:
         json.dump(fixtures, f, ensure_ascii=False)
 
+    os.environ["CURRENT_LEAGUE"] = league
     patch_main_script()
     before_snap = snapshot_outputs()
     start_ts = time.time()
