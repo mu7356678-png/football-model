@@ -42,20 +42,69 @@ def patch_main_script():
     if not os.path.exists(script_path):
         return
 
-    # 先备份原文件
-    if not os.path.exists(ORIG_BACKUP):
+    # 尝试用 git 恢复原始脚本；失败则用备份
+    try:
+        subprocess.run(["git", "checkout", "--", script_path], capture_output=True, text=True, timeout=10)
+    except Exception:
+        pass
+
+    if not os.path.exists(ORIG_BACKUP) or "PATCH BY APP.PY" not in open(script_path, "r", encoding="utf-8", errors="ignore").read():
         with open(script_path, "r", encoding="utf-8", errors="ignore") as f:
             orig = f.read()
-        with open(ORIG_BACKUP, "w", encoding="utf-8") as f:
-            f.write(orig)
+        if "PATCH BY APP.PY" not in orig:
+            with open(ORIG_BACKUP, "w", encoding="utf-8") as f:
+                f.write(orig)
 
-    with open(ORIG_BACKUP, "r", encoding="utf-8", errors="ignore") as f:
+    src_path = ORIG_BACKUP if os.path.exists(ORIG_BACKUP) else script_path
+    with open(src_path, "r", encoding="utf-8", errors="ignore") as f:
         src = f.read()
 
     patch_header = '''
 # === PATCH BY APP.PY (SAFE FALLBACK) ===
 import bs4
 from bs4.element import Tag
+import pandas as _pd_patch
+
+# 修复新版 pandas 对 datetime64 列执行 sum 报错
+try:
+    from pandas.core.groupby.generic import DataFrameGroupBy as _DFGB, SeriesGroupBy as _SGB
+    if not getattr(_DFGB, "_sum_patched", False):
+        _orig_gb_sum = _DFGB.sum
+        def _safe_gb_sum(self, *args, **kwargs):
+            kwargs["numeric_only"] = True
+            try:
+                return _orig_gb_sum(self, *args, **kwargs)
+            except TypeError:
+                kwargs.pop("numeric_only", None)
+                return _orig_gb_sum(self, *args, **kwargs)
+        _DFGB.sum = _safe_gb_sum
+
+        _orig_gb_agg = _DFGB.aggregate
+        def _safe_gb_agg(self, *args, **kwargs):
+            try:
+                return _orig_gb_agg(self, *args, numeric_only=True, **kwargs)
+            except TypeError:
+                return _orig_gb_agg(self, *args, **kwargs)
+        _DFGB.aggregate = _safe_gb_agg
+        _DFGB.agg = _safe_gb_agg
+        _DFGB._sum_patched = True
+except Exception:
+    pass
+
+try:
+    if not getattr(_pd_patch.DataFrame, "_sum_patched", False):
+        _orig_df_sum = _pd_patch.DataFrame.sum
+        def _safe_df_sum(self, *args, **kwargs):
+            kwargs["numeric_only"] = True
+            try:
+                return _orig_df_sum(self, *args, **kwargs)
+            except TypeError:
+                kwargs.pop("numeric_only", None)
+                return _orig_df_sum(self, *args, **kwargs)
+        _pd_patch.DataFrame.sum = _safe_df_sum
+        _pd_patch.DataFrame._sum_patched = True
+except Exception:
+    pass
 
 class _DummySpan:
     def __init__(self, text=""):
@@ -234,7 +283,6 @@ def show_df_safe(df):
     except Exception:
         st.table(df)
 
-# 读取配置
 try:
     with open("config.yaml", "r", encoding="utf-8", errors="ignore") as f:
         cfg = yaml.safe_load(f) or {}
@@ -248,7 +296,6 @@ except Exception as e:
 
 league = st.selectbox("请选择联赛", leagues)
 
-# 下载/读取该联赛本地 CSV，提供球队下拉
 df_e0 = ensure_e0_csv(league, cfg)
 teams = []
 recent_matches = []
