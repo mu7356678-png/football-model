@@ -1,11 +1,7 @@
-pyarrow==26.0.0
 streamlit
+pyarrow
 pyyaml
-numpy<2
-pandas
-...streamlit
-pyyaml
-numpy<2
+numpy
 pandas
 tabulate
 lxml
